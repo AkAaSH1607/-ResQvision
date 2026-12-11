@@ -32,22 +32,29 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 
 /**
  * NASA fills orbital swath gaps and cloud/ocean no-data areas with pure black
- * pixels. Without this, the colormap treats "no data" as "low temperature/
- * value" and paints it a real color (e.g. navy blue in JET) — misleading,
- * since it looks like a genuine feature (a river, a cold zone) rather than
- * "we simply have no reading here." This marks near-black source pixels as
- * transparent instead of colorizing them.
+ * pixels. This marks near-black source pixels as transparent instead of
+ * colorizing them.
  */
 const NO_DATA_THRESHOLD = 10; // R+G+B channels all below this = treated as no-data
 
-export function maskNoDataAsTransparent(rawData: ImageData, colorized: ImageData): void {
+/** A frame is "usable" only if at least this fraction of pixels has real data. */
+const MIN_DATA_FRACTION = 0.02;
+
+/** How many extra days to step back when a day has no data. */
+const MAX_EXTRA_DAYS = 4;
+
+export function maskNoDataAsTransparent(rawData: ImageData, colorized: ImageData): number {
   const src = rawData.data;
   const dst = colorized.data;
+  let valid = 0;
   for (let i = 0; i < src.length; i += 4) {
     if (src[i] < NO_DATA_THRESHOLD && src[i + 1] < NO_DATA_THRESHOLD && src[i + 2] < NO_DATA_THRESHOLD) {
       dst[i + 3] = 0; // fully transparent — "no data," not "a dark reading"
+    } else {
+      valid++;
     }
   }
+  return valid / (src.length / 4);
 }
 
 /**
@@ -56,6 +63,9 @@ export function maskNoDataAsTransparent(rawData: ImageData, colorized: ImageData
  * ResQvision's own colormap pipeline — the same one used on the Colorize page.
  * This is what actually makes the live map "ResQvision-colorized" rather than
  * just displaying NASA's own pre-rendered imagery.
+ *
+ * GIBS returns a blank (black) 200 response when a date has no data yet, so we
+ * check each frame for real data and step back a day until we find one.
  */
 export async function fetchAndColorizeLiveFrame(
   source: SatelliteSource,
@@ -63,32 +73,51 @@ export async function fetchAndColorizeLiveFrame(
   intensity: number,
   daysBack = 1
 ): Promise<ColorizedFrame> {
-  const { blob, date, daysBack: actualDaysBack } = await fetchSatelliteImageAsBlob(source, daysBack);
-  const objectUrl = URL.createObjectURL(blob);
+  let lastError: unknown = null;
+  let sawBlankFrame = false;
 
-  try {
-    const img = await loadImage(objectUrl);
-    const canvas = document.createElement('canvas');
-    canvas.width = img.width;
-    canvas.height = img.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D context unavailable in this browser');
-    ctx.drawImage(img, 0, 0);
+  for (let extra = 0; extra <= MAX_EXTRA_DAYS; extra++) {
+    const tryDaysBack = daysBack + extra;
+    try {
+      const { blob, date, daysBack: actualDaysBack } = await fetchSatelliteImageAsBlob(source, tryDaysBack);
+      const objectUrl = URL.createObjectURL(blob);
 
-    const rawData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const colorized = applyColormapToImageData(rawData, colormap, intensity);
-    maskNoDataAsTransparent(rawData, colorized);
-    ctx.putImageData(colorized, 0, 0);
+      try {
+        const img = await loadImage(objectUrl);
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D context unavailable in this browser');
+        ctx.drawImage(img, 0, 0);
 
-    return {
-      dataUrl: canvas.toDataURL('image/png'),
-      bounds: parseBbox(source.bbox),
-      date,
-      daysBack: actualDaysBack,
-      width: canvas.width,
-      height: canvas.height,
-    };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+        const rawData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const colorized = applyColormapToImageData(rawData, colormap, intensity);
+        const dataFraction = maskNoDataAsTransparent(rawData, colorized);
+        ctx.putImageData(colorized, 0, 0);
+
+        const frame: ColorizedFrame = {
+          dataUrl: canvas.toDataURL('image/png'),
+          bounds: parseBbox(source.bbox),
+          date,
+          daysBack: actualDaysBack,
+          width: canvas.width,
+          height: canvas.height,
+        };
+
+        if (dataFraction >= MIN_DATA_FRACTION) return frame; // real data — done
+        sawBlankFrame = true;
+        // otherwise: blank frame, try one day further back
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (err) {
+      lastError = err;
+    }
   }
+
+  if (sawBlankFrame) {
+    throw new Error(`No usable satellite pixels found for ${source.name} after checking ${MAX_EXTRA_DAYS + 1} dates.`);
+  }
+  throw lastError instanceof Error ? lastError : new Error('Live fetch failed');
 }

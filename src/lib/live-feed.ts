@@ -30,6 +30,7 @@ export function buildProxyUrl(source: SatelliteSource, daysBack = 1): string {
     width: '1024',
     height: '1024',
     days_back: String(daysBack),
+    request_id: String(Date.now()),
   });
   return `${SUPABASE_URL}/functions/v1/satellite-proxy?${params.toString()}`;
 }
@@ -42,11 +43,15 @@ export async function fetchSatelliteImageAsBlob(source: SatelliteSource, daysBac
   let res: Response;
   try {
     res = await fetch(url, {
+      cache: 'no-store',
       headers: { Authorization: `Bearer ${SUPABASE_ANON_KEY}` },
       signal: controller.signal,
     });
-  } catch {
-    throw new Error('Satellite frame timed out — try again in a moment');
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Satellite frame timed out — try again in a moment');
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }
@@ -57,6 +62,9 @@ export async function fetchSatelliteImageAsBlob(source: SatelliteSource, daysBac
   const date = res.headers.get('X-Satellite-Date') ?? 'unknown';
   const actualDaysBack = parseInt(res.headers.get('X-Days-Back') ?? String(daysBack));
   const blob = await res.blob();
+  if (blob.size < 20_000) {
+    throw new Error(`Satellite proxy returned an empty image for ${date}; try refreshing again.`);
+  }
   return { blob, date, daysBack: actualDaysBack };
 }
 

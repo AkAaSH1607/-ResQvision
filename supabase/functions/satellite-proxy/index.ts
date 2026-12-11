@@ -73,6 +73,18 @@ function getRecentDate(daysBack = 1): string {
   return d.toISOString().split("T")[0];
 }
 
+function subtractDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().split("T")[0];
+}
+
+function isBlankImage(buffer: ArrayBuffer): boolean {
+  // A WMS no-data response is a valid JPEG that is only a few KB. Real
+  // 1024px MODIS imagery for the India bbox is normally well above 20 KB.
+  return buffer.byteLength < 20_000;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 200, headers: corsHeaders });
@@ -94,60 +106,41 @@ Deno.serve(async (req: Request) => {
     const bbox = url.searchParams.get("bbox") ?? "8,68,37,98"; // India default
     const width = parseInt(url.searchParams.get("width") ?? "1024");
     const height = parseInt(url.searchParams.get("height") ?? "1024");
-    // Try yesterday first (freshest possible frame GIBS ever has for MODIS
-    // land products — same-day imagery isn't available for these layers);
-    // auto-falls back to -2, -3 below if unavailable
-    let daysBack = parseInt(url.searchParams.get("days_back") ?? "1");
-    const date = url.searchParams.get("date") ?? getRecentDate(daysBack);
+    const daysBack = parseInt(url.searchParams.get("days_back") ?? "1");
+    const requestedDate = url.searchParams.get("date") ?? getRecentDate(daysBack);
+    const candidateDates = [requestedDate];
+    for (let extra = 1; extra <= 14; extra++) {
+      candidateDates.push(subtractDays(requestedDate, extra));
+    }
+    if (requestedDate > "2025-12-10") candidateDates.push("2025-12-10");
 
-    const gibsUrl = buildGIBSUrl(layer, date, bbox, width, height);
+    for (let i = 0; i < candidateDates.length; i++) {
+      const candidateDate = candidateDates[i];
+      const gibsUrl = buildGIBSUrl(layer, candidateDate, bbox, width, height);
+      const response = await fetch(gibsUrl, {
+        headers: { "User-Agent": "ResQvision-IR-Platform/1.0" },
+      });
+      if (!response.ok) continue;
 
-    const response = await fetch(gibsUrl, {
-      headers: {
-        "User-Agent": "ResQvision-IR-Platform/1.0",
-      },
-    });
+      const imageBuffer = await response.arrayBuffer();
+      if (isBlankImage(imageBuffer)) continue;
 
-    if (!response.ok) {
-      // If this date has no data yet, walk backward up to 3 more days
-      if (response.status === 400 || response.status === 404) {
-        for (let extra = 1; extra <= 3; extra++) {
-          const fallbackDaysBack = daysBack + extra;
-          const fallbackDate = getRecentDate(fallbackDaysBack);
-          const fallbackUrl = buildGIBSUrl(layer, fallbackDate, bbox, width, height);
-          const fallbackRes = await fetch(fallbackUrl);
-          if (fallbackRes.ok) {
-            const imageBuffer = await fallbackRes.arrayBuffer();
-            return new Response(imageBuffer, {
-              headers: {
-                ...corsHeaders,
-                "Content-Type": "image/jpeg",
-                "X-Satellite-Date": fallbackDate,
-                "X-Satellite-Layer": layer,
-                "X-Satellite-Source": "NASA GIBS",
-                "X-Days-Back": String(fallbackDaysBack),
-                "Cache-Control": "public, max-age=3600",
-              },
-            });
-          }
-        }
-      }
-      throw new Error(`GIBS request failed: ${response.status} for date ${date} (and fallbacks up to 3 days earlier)`);
+      return new Response(imageBuffer, {
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "image/jpeg",
+          "X-Satellite-Date": candidateDate,
+          "X-Satellite-Layer": layer,
+          "X-Satellite-Source": "NASA GIBS",
+          "X-Days-Back": String(Math.round(
+            (Date.parse(`${requestedDate}T00:00:00Z`) - Date.parse(`${candidateDate}T00:00:00Z`)) / 86_400_000
+          )),
+          "Cache-Control": "no-store",
+        },
+      });
     }
 
-    const imageBuffer = await response.arrayBuffer();
-
-    return new Response(imageBuffer, {
-      headers: {
-        ...corsHeaders,
-        "Content-Type": "image/jpeg",
-        "X-Satellite-Date": date,
-        "X-Satellite-Layer": layer,
-        "X-Satellite-Source": "NASA GIBS",
-        "X-Days-Back": String(daysBack),
-        "Cache-Control": "public, max-age=3600",
-      },
-    });
+    throw new Error(`No usable GIBS imagery found for ${layer} near ${requestedDate}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
     return new Response(JSON.stringify({ error: message }), {

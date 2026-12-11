@@ -171,6 +171,7 @@ export default function SatelliteMap({
             url={colorizedOverlay.dataUrl}
             bounds={colorizedOverlay.bounds}
             opacity={opacity}
+            pane="overlayPane"
           />
         )}
 
