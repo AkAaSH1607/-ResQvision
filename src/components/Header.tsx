@@ -1,4 +1,4 @@
-import { Satellite, Activity, Bell, Database, Radio, Siren } from 'lucide-react';
+import { Satellite, Activity, Bell, Database, Radio, Siren, Cpu } from 'lucide-react';
 
 interface HeaderProps {
   activePage: string;
@@ -9,6 +9,7 @@ interface HeaderProps {
 const tabKeys: { id: string; icon: typeof Satellite; highlight?: boolean; alert?: boolean }[] = [
   { id: 'dashboard', icon: Satellite },
   { id: 'live', icon: Radio, highlight: true },
+  { id: 'ground', icon: Cpu },
   { id: 'colorize', icon: Activity },
   { id: 'change', icon: Activity },
   { id: 'disaster', icon: Siren, alert: true },
@@ -18,6 +19,7 @@ const tabKeys: { id: string; icon: typeof Satellite; highlight?: boolean; alert?
 const tabLabels: Record<string, string> = {
   dashboard: 'Dashboard',
   live: 'Live Monitor',
+  ground: 'Ground Monitor',
   colorize: 'IR Colorize',
   change: 'Change Detection',
   disaster: 'Live Disaster',
