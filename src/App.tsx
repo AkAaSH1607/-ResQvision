@@ -1,3 +1,4 @@
+import GroundMonitorPage from './pages/GroundMonitorPage';
 import { useState, useEffect, useCallback } from 'react';
 import { CheckCircle2, XCircle } from 'lucide-react';
 import Header from './components/Header';
@@ -11,7 +12,7 @@ import LiveDisasterPage from './pages/LiveDisasterPage';
 import { fetchAlerts, unsubscribeFromAlerts } from './lib/supabase';
 import { LanguageProvider, useLanguage } from './lib/i18n';
 
-type Page = 'dashboard' | 'live' | 'colorize' | 'change' | 'disaster' | 'history' | 'alerts';
+type Page = 'dashboard' | 'live' | 'ground' | 'colorize' | 'change' | 'disaster' | 'history' | 'alerts';
 
 export default function App() {
   const [page, setPage] = useState<Page>('dashboard');
@@ -76,6 +77,7 @@ export default function App() {
         <div className="max-w-screen-2xl mx-auto px-4 py-5">
           {page === 'dashboard' && <DashboardPage onNavigate={navigate} />}
           {page === 'live' && <LiveMonitorPage onAlertsChanged={refreshAlertCount} />}
+          {page === 'ground' && <GroundMonitorPage />}
           {page === 'colorize' && <ColorizePage onAlertsChanged={refreshAlertCount} />}
           {page === 'change' && <ChangeDetectionPage onAlertsChanged={refreshAlertCount} />}
           {page === 'disaster' && <LiveDisasterPage />}
