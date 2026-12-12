@@ -112,7 +112,90 @@ function csvExport(records: SensorRecord[]) {
 }
 
 export default function GroundMonitorPage() {
-  const [records, setRecords] = useState<SensorRecord[]>(SAMPLE);
+  const [records, setRecords] = useState<SensorRecord[]>([]);
+const [demoMode, setDemoMode] = useState(false);
+const [connected, setConnected] = useState(false);
+const [feedStatus, setFeedStatus] = useState('Connecting...');
+
+useEffect(() => {
+  if (demoMode) return;
+
+  let active = true;
+  let busy = false;
+
+  async function fetchReadings() {
+    if (busy) return;
+    busy = true;
+
+    try {
+      const response = await fetch('/api/ground-readings', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!response.ok) {
+        throw new Error('API request failed');
+      }
+
+      const result = await response.json();
+
+      if (!result.success || !Array.isArray(result.readings)) {
+        throw new Error('Invalid API response');
+      }
+
+      const readings: SensorRecord[] = result.readings.map(
+        (r: SensorRecord & { created_at: string }) => ({
+          id: r.id,
+          timestamp: r.created_at,
+          distance_cm:
+            r.distance_cm === -1 ? null : r.distance_cm,
+          simulated_rainfall_percent:
+            r.simulated_rainfall_percent,
+          tilt_x: r.tilt_x,
+          tilt_y: r.tilt_y,
+          sos: r.sos,
+          risk_level: r.risk_level,
+        })
+      ).reverse();
+
+      if (!active) return;
+
+      setRecords(readings);
+
+      const latest = readings[readings.length - 1];
+
+      const online = Boolean(
+        latest &&
+        Date.now() - new Date(latest.timestamp).getTime() < 20000
+      );
+
+      setConnected(online);
+      setFeedStatus(
+        online ? 'ESP32 Online' :
+        latest ? 'ESP32 Offline — last known readings' :
+        'No readings available'
+      );
+
+    } catch (error) {
+      if (active) {
+        setConnected(false);
+        setFeedStatus('API connection failed');
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  fetchReadings();
+
+  const interval = setInterval(fetchReadings, 3000);
+
+  return () => {
+    active = false;
+    clearInterval(interval);
+  };
+
+}, [demoMode]);
   const [selectedMetric, setSelectedMetric] = useState<'distance_cm' | 'simulated_rainfall_percent' | 'tilt_x'>('distance_cm');
   const [riskFilter, setRiskFilter] = useState<'ALL' | Risk>('ALL');
   const [simulatedRisk, setSimulatedRisk] = useState<Risk>('NORMAL');
